@@ -10,15 +10,13 @@ public class ApiTests : IClassFixture<WebApplicationFactory<Program>>
     private readonly HttpClient _client;
 
     public ApiTests(WebApplicationFactory<Program> factory)
-    {
-        _client = factory.WithWebHostBuilder(b => b.ConfigureAppConfiguration((_, cfg) =>
-            cfg.AddInMemoryCollection(new Dictionary<string, string?>
-            {
-                ["Auth:JwtKey"] = "test-key-test-key-test-key-test-key-1234",
-                ["Auth:Username"] = "tester",
-                ["ConnectionStrings:Default"] = "Server=localhost;Database=none;Trusted_Connection=True;TrustServerCertificate=True"
-            })))
-            .CreateClient();
+   {
+    Environment.SetEnvironmentVariable("Auth__JwtKey", "test-key-test-key-test-key-test-key-1234");
+    Environment.SetEnvironmentVariable("Auth__Username", "tester");
+    Environment.SetEnvironmentVariable("ConnectionStrings__Default",
+        "Server=localhost;Database=none;Trusted_Connection=True;TrustServerCertificate=True");
+
+    _client = factory.CreateClient();
     }
 
     [Fact]
