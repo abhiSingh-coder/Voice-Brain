@@ -1,0 +1,29 @@
+# Secrets and local config
+.env
+*.env
+appsettings.Production.json
+appsettings.*.local.json
+secrets.json
+
+# Build and publish output
+publish/
+publish.zip
+bin/
+obj/
+
+# Tests and coverage
+TestResults/
+coverage/
+*.cobertura.xml
+
+# Logs
+logs/
+*.log
+
+# IDE and OS files
+.vs/
+.vscode/
+*.user
+*.suo
+.DS_Store
+Thumbs.db

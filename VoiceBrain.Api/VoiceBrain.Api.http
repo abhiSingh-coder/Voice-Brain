@@ -1,0 +1,6 @@
+@VoiceBrain.Api_HostAddress = http://localhost:5155
+
+GET {{VoiceBrain.Api_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

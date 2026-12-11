@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="VoiceBrain.Api/VoiceBrain.Api.csproj" />
+  <Project Path="VoiceBrain.Tests/VoiceBrain.Tests.csproj" />
+</Solution>
