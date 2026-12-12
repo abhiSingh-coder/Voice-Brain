@@ -57,3 +57,29 @@ jobs:
           server-computer-name: ${{ secrets.SERVER_COMPUTER_NAME }}
           server-username: ${{ secrets.SERVER_USERNAME }}
           server-password: ${{ secrets.SERVER_PASSWORD }}
+  deploy-web:
+    needs: build-test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build Angular
+        working-directory: voicebrain-web
+        run: |
+          npm ci
+          npx ng build
+      - name: Prepare publish folder
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path publish | Out-Null
+          Copy-Item voicebrain-web/dist/voicebrain-web/browser/* publish -Recurse
+      - name: Deploy to MonsterASP.NET via WebDeploy
+        uses: rasmusbuchholdt/simply-web-deploy@2.1.0
+        with:
+          website-name: ${{ secrets.WEB_WEBSITE_NAME }}
+          server-computer-name: ${{ secrets.WEB_SERVER_COMPUTER_NAME }}
+          server-username: ${{ secrets.WEB_SERVER_USERNAME }}
+          server-password: ${{ secrets.WEB_SERVER_PASSWORD }}  
