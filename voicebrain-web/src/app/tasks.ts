@@ -1,35 +1,77 @@
-import { Component, OnInit, inject, signal } from '@angular/core';
+import { Component, DestroyRef, HostListener, OnInit, computed, inject, signal } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { HttpErrorResponse } from '@angular/common/http';
+import { ActivatedRoute } from '@angular/router';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { TaskDto, TasksService } from './tasks.service';
+import { UiService } from './ui.service';
 
 const FILTERS = ['All', 'Pending', 'Snoozed', 'Done', 'Missed'] as const;
+
+interface TaskGroup {
+  label: string;
+  items: TaskDto[];
+}
 
 @Component({
   selector: 'app-tasks',
   imports: [DatePipe, FormsModule],
   template: `
-    <main>
+    <main class="page-shell">
       <div class="top">
         <div>
-          <h1>Tasks</h1>
-          <p class="muted">{{ tasks().length }} {{ tasks().length === 1 ? 'task' : 'tasks' }}</p>
+          <div class="title-row">
+            <h1>Tasks</h1>
+            <span class="count-pill">{{ sortedTasks().length }}</span>
+          </div>
+          <p class="muted">Action items extracted from your voice notes & manual entries · Press <kbd class="kbd-hint">N</kbd> to add</p>
         </div>
-        <button class="btn btn-primary" (click)="showForm.set(!showForm())">
-          {{ showForm() ? 'Close' : '+ New task' }}
+
+        <button class="btn btn-primary" type="button" (click)="showForm.set(!showForm())">
+          @if (showForm()) {
+            <span>Close</span>
+          } @else {
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+              <line x1="12" y1="5" x2="12" y2="19" />
+              <line x1="5" y1="12" x2="19" y2="12" />
+            </svg>
+            <span>New task</span>
+          }
         </button>
       </div>
 
+      @if (filter() === 'All' && tasks().length > 0) {
+        <div class="card progress-card">
+          <div class="progress-info">
+            <span class="progress-text">{{ doneCount() }} of {{ tasks().length }} completed</span>
+            <span class="muted">{{ completionPct() }}%</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" [style.width.%]="completionPct()"></div>
+          </div>
+        </div>
+      }
+
       @if (showForm()) {
         <form class="card add" (ngSubmit)="add()">
-          <label>Title
-            <input name="title" [(ngModel)]="newTitle" maxlength="300" placeholder="What needs doing?" required />
-          </label>
-          <label>Due (optional)
-            <input name="due" type="datetime-local" [(ngModel)]="newDue" />
-          </label>
-          <div class="actions">
+          <div class="add-grid">
+            <label>Title
+              <input name="title" [(ngModel)]="newTitle" maxlength="300" placeholder="What needs doing?" required />
+            </label>
+            <label>Due (optional)
+              <input name="due" type="datetime-local" [(ngModel)]="newDue" />
+            </label>
+          </div>
+          <div class="quick-row">
+            <div class="quick-presets">
+              <button type="button" class="preset" (click)="setQuickDue('new', 'tonight')">Tonight 6 PM</button>
+              <button type="button" class="preset" (click)="setQuickDue('new', 'tomorrow')">Tomorrow 9 AM</button>
+              <button type="button" class="preset" (click)="setQuickDue('new', 'nextweek')">Next week</button>
+              @if (newDue) {
+                <button type="button" class="preset" (click)="setQuickDue('new', 'clear')">Clear</button>
+              }
+            </div>
             <button class="btn btn-primary" type="submit" [disabled]="saving() || !newTitle.trim()">
               {{ saving() ? 'Saving...' : 'Add task' }}
             </button>
@@ -38,60 +80,195 @@ const FILTERS = ['All', 'Pending', 'Snoozed', 'Done', 'Missed'] as const;
       }
 
       <div class="toolbar">
-        <div class="chips">
+        <div class="chips" role="tablist" aria-label="Filter tasks by status">
           @for (f of filters; track f) {
             <button class="chip" [class.on]="filter() === f" (click)="setFilter(f)">{{ f }}</button>
           }
         </div>
-        <input class="search" placeholder="Search tasks" [ngModel]="search()" (ngModelChange)="onSearch($event)" />
+
+        <div class="controls-right">
+          <select class="sort-select" [ngModel]="sortMode()" (ngModelChange)="sortMode.set($event)" aria-label="Sort tasks">
+            <option value="smart">Sort: Smart</option>
+            <option value="due">Sort: Due soonest</option>
+            <option value="newest">Sort: Newest</option>
+          </select>
+
+          <button
+            type="button"
+            class="btn btn-sm"
+            [class.group-on]="grouped()"
+            (click)="grouped.set(!grouped())"
+            title="Toggle smart date grouping"
+          >
+            {{ grouped() ? 'Grouped' : 'Flat list' }}
+          </button>
+
+          <div class="search-box">
+            <span class="search-icon">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                <circle cx="11" cy="11" r="8" />
+                <line x1="21" y1="21" x2="16.65" y2="16.65" />
+              </svg>
+            </span>
+            <input placeholder="Search tasks..." [ngModel]="search()" (ngModelChange)="onSearch($event)" />
+            @if (search()) {
+              <button class="clear-btn" type="button" (click)="onSearch('')" aria-label="Clear search">×</button>
+            }
+          </div>
+        </div>
       </div>
 
-      @if (error()) { <div class="alert alert-error">{{ error() }}</div> }
+      @if (error()) {
+        <div class="alert alert-error error-banner"><span>{{ error() }}</span></div>
+      }
 
       @if (loading()) {
-        <div class="card empty">Loading...</div>
-      } @else if (tasks().length === 0) {
-        <div class="card empty">No tasks here. Send a voice note to the bot or add one above.</div>
-      } @else {
-        <ul>
-          @for (t of tasks(); track t.id) {
-            <li class="card item" [class.done]="t.status === 'Done'">
-              <div class="body">
-                <div class="title">{{ t.title }}</div>
-                <div class="meta">
-                  <span class="badge" [class]="'badge badge-' + t.status.toLowerCase()">{{ t.status }}</span>
-                  @if (t.dueAt) {
-                    <span [class.late]="isLate(t)">{{ t.dueAt | date: 'EEE d MMM, h:mm a' }}</span>
-                  } @else {
-                    <span class="muted">No due date</span>
-                  }
-                  @if (t.voiceInputId) { <span class="muted">· from voice</span> }
-                </div>
-              </div>
-              <div class="row-actions">
-                @if (t.status === 'Done') {
-                  <button class="btn btn-sm" (click)="setStatus(t, 'Pending')">Reopen</button>
-                } @else {
-                  <button class="btn btn-sm" (click)="setStatus(t, 'Done')">Done</button>
-                }
-                <button class="btn btn-sm" (click)="openEdit(t)">Edit</button>
-                <button class="btn btn-sm btn-danger" (click)="remove(t)">Delete</button>
-              </div>
-            </li>
+        <div class="skeleton-list">
+          <div class="skeleton-card"></div>
+          <div class="skeleton-card"></div>
+          <div class="skeleton-card"></div>
+        </div>
+      } @else if (sortedTasks().length === 0) {
+        <div class="card empty-card">
+          <div class="empty-icon">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 11l3 3L22 4" />
+              <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+            </svg>
+          </div>
+          <h3>No tasks found</h3>
+          <p>Send a voice note to the Telegram bot or create a task above to get started.</p>
+          @if (!showForm()) {
+            <button class="btn btn-primary btn-sm" type="button" (click)="showForm.set(true)">+ Create first task</button>
           }
-        </ul>
+        </div>
+      } @else {
+        @for (grp of displayGroups(); track grp.label) {
+          @if (grp.label) {
+            <div class="group-heading">
+              <span>{{ grp.label }}</span>
+              <span class="group-count">{{ grp.items.length }}</span>
+            </div>
+          }
+
+          <ul>
+            @for (t of grp.items; track t.id) {
+              <li class="card card-interactive item" [class.done]="t.status === 'Done'" [class.overdue]="isLate(t)">
+                <button
+                  type="button"
+                  class="check-btn"
+                  [class.checked]="t.status === 'Done'"
+                  (click)="setStatus(t, t.status === 'Done' ? 'Pending' : 'Done')"
+                  [attr.aria-label]="t.status === 'Done' ? 'Reopen task' : 'Mark task done'"
+                  [title]="t.status === 'Done' ? 'Reopen' : 'Mark done'"
+                >
+                  @if (t.status === 'Done') {
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+                      <polyline points="20 6 9 17 4 12" />
+                    </svg>
+                  }
+                </button>
+
+                <div class="body">
+                  <div class="title">{{ t.title }}</div>
+                  <div class="meta">
+                    <span class="badge" [class]="'badge badge-' + t.status.toLowerCase()">{{ t.status }}</span>
+                    @if (t.dueAt) {
+                      <span class="due-chip" [class.late]="isLate(t)">
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                          <circle cx="12" cy="12" r="10" />
+                          <polyline points="12 6 12 12 16 14" />
+                        </svg>
+                        <span>{{ isLate(t) ? 'Overdue · ' : '' }}{{ t.dueAt | date: 'EEE d MMM, h:mm a' }}</span>
+                      </span>
+                    } @else {
+                      <span class="muted">No due date</span>
+                    }
+
+                    @if (t.voiceInputId; as vid) {
+                      <button type="button" class="voice-pill voice-btn" (click)="ui.previewTranscript(vid)" title="View original Whisper transcript">
+                        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+                          <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z" />
+                          <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                        </svg>
+                        Voice
+                      </button>
+                    }
+                  </div>
+                </div>
+
+                <div class="row-actions">
+                  @if (t.status !== 'Done') {
+                    <div class="snooze-wrap" (click)="$event.stopPropagation()">
+                      <button
+                        class="btn btn-ghost btn-icon"
+                        type="button"
+                        (click)="toggleSnooze(t.id)"
+                        aria-label="Snooze task"
+                        title="Snooze"
+                      >
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                          <circle cx="12" cy="12" r="10" />
+                          <polyline points="12 6 12 12 16 14" />
+                        </svg>
+                      </button>
+
+                      @if (snoozeMenuId() === t.id) {
+                        <div class="card snooze-menu">
+                          <div class="snooze-title">Snooze until</div>
+                          <button type="button" (click)="snoozeTask(t, '1h')">In 1 hour</button>
+                          <button type="button" (click)="snoozeTask(t, 'tonight')">Tonight 6 PM</button>
+                          <button type="button" (click)="snoozeTask(t, 'tomorrow')">Tomorrow 9 AM</button>
+                          <button type="button" (click)="snoozeTask(t, 'nextweek')">Next week</button>
+                        </div>
+                      }
+                    </div>
+                  }
+
+                  <button class="btn btn-ghost btn-icon" type="button" (click)="openEdit(t)" aria-label="Edit task" title="Edit">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+                      <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+                    </svg>
+                  </button>
+                  <button class="btn btn-ghost btn-icon btn-danger" type="button" (click)="remove(t)" aria-label="Delete task" title="Delete">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <polyline points="3 6 5 6 21 6" />
+                      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                    </svg>
+                  </button>
+                </div>
+              </li>
+            }
+          </ul>
+        }
       }
-        @if (editing()) {
+
+      @if (editing()) {
         <div class="backdrop" (click)="closeEdit()">
           <form class="card modal" (click)="$event.stopPropagation()" (ngSubmit)="saveEdit()">
-            <h2>Edit task</h2>
+            <div class="modal-head">
+              <h2>Edit task</h2>
+              <button type="button" class="btn btn-ghost btn-icon" (click)="closeEdit()" aria-label="Close">×</button>
+            </div>
 
             <label>Title
               <input name="etitle" [(ngModel)]="editTitle" maxlength="300" required />
             </label>
+
             <label>Due
               <input name="edue" type="datetime-local" [(ngModel)]="editDue" />
             </label>
+
+            <div class="quick-presets">
+              <button type="button" class="preset" (click)="setQuickDue('edit', 'tonight')">Tonight 6 PM</button>
+              <button type="button" class="preset" (click)="setQuickDue('edit', 'tomorrow')">Tomorrow 9 AM</button>
+              <button type="button" class="preset" (click)="setQuickDue('edit', 'nextweek')">Next week</button>
+              @if (editDue) {
+                <button type="button" class="preset" (click)="setQuickDue('edit', 'clear')">Clear</button>
+              }
+            </div>
+
             <label>Status
               <select name="estatus" [(ngModel)]="editStatus">
                 @for (s of statuses; track s) { <option [value]="s">{{ s }}</option> }
@@ -99,17 +276,17 @@ const FILTERS = ['All', 'Pending', 'Snoozed', 'Done', 'Missed'] as const;
             </label>
 
             @if (conflict()) {
-              <div class="alert alert-warn">
-                This task was changed elsewhere, for example from Telegram, so your save was not applied.
+              <div class="alert alert-warn conflict-box">
+                <span>This task was changed elsewhere (e.g. Telegram). Your save was not applied.</span>
                 <button type="button" class="btn btn-sm" (click)="reloadEdit()">Load latest</button>
               </div>
             }
             @if (editError()) { <div class="alert alert-error">{{ editError() }}</div> }
 
-            <div class="actions">
+            <div class="modal-actions">
               <button type="button" class="btn" (click)="closeEdit()">Cancel</button>
               <button class="btn btn-primary" type="submit" [disabled]="saving() || !editTitle.trim()">
-                {{ saving() ? 'Saving...' : 'Save' }}
+                {{ saving() ? 'Saving...' : 'Save changes' }}
               </button>
             </div>
           </form>
@@ -118,56 +295,294 @@ const FILTERS = ['All', 'Pending', 'Snoozed', 'Done', 'Missed'] as const;
     </main>
   `,
   styles: `
-    main { max-width: 880px; margin: 0 auto; padding: 28px 20px 60px; }
-    .top { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 20px; }
-    .top p { margin: 0; }
-    .add { padding: 20px; display: grid; gap: 14px; margin-bottom: 20px; }
-    .actions { display: flex; justify-content: flex-end; }
-    .toolbar { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; margin-bottom: 16px; }
-    .chips { display: flex; gap: 6px; flex-wrap: wrap; }
-    .chip {
-      padding: 5px 12px; font: inherit; font-size: 0.85rem; font-weight: 500;
-      color: var(--muted); background: transparent; border: 1px solid var(--border);
-      border-radius: 999px; cursor: pointer;
+    .top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      margin-bottom: 18px;
     }
-    .chip:hover { background: var(--surface); color: var(--text); }
-    .chip.on { background: var(--accent-soft); border-color: var(--accent-soft); color: var(--accent); }
-    .search { max-width: 240px; }
-    ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
-    .item { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 14px 16px; }
-    .body { min-width: 0; }
-    .title { font-weight: 500; overflow-wrap: anywhere; }
+
+    .title-row { display: flex; align-items: center; gap: 10px; }
+
+    .count-pill {
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .top p { margin: 0; font-size: 0.88rem; }
+
+    .kbd-hint {
+      padding: 0 5px;
+      border-radius: 4px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      font-family: inherit;
+      font-size: 0.72rem;
+      font-weight: 600;
+    }
+
+    .progress-card {
+      padding: 12px 16px;
+      margin-bottom: 16px;
+      display: grid;
+      gap: 8px;
+    }
+
+    .progress-info {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.8rem;
+      font-weight: 600;
+    }
+
+    .progress-track {
+      height: 6px;
+      border-radius: 999px;
+      background: var(--surface-subtle);
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: var(--accent-gradient);
+      transition: width 0.3s ease;
+    }
+
+    .add {
+      padding: 18px 20px;
+      display: grid;
+      gap: 14px;
+      margin-bottom: 20px;
+      animation: fadeUp 0.18s ease-out;
+    }
+
+    .add-grid {
+      display: grid;
+      grid-template-columns: 1.5fr 1fr;
+      gap: 12px;
+    }
+
+    .quick-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .quick-presets { display: flex; gap: 6px; flex-wrap: wrap; }
+
+    .preset {
+      padding: 4px 10px;
+      font: inherit;
+      font-size: 0.76rem;
+      font-weight: 500;
+      color: var(--muted);
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .preset:hover {
+      color: var(--accent);
+      border-color: rgba(99, 102, 241, 0.35);
+      background: var(--accent-soft);
+    }
+
+    .toolbar {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+
+    .controls-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .sort-select {
+      width: auto;
+      padding: 6px 10px;
+      font-size: 0.82rem;
+    }
+
+    .group-on {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: rgba(99, 102, 241, 0.35);
+    }
+
+    .group-heading {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 18px 0 8px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+    }
+
+    .group-count {
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-size: 0.72rem;
+    }
+
+    .error-banner { margin-bottom: 14px; }
+
+    ul {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: grid;
+      gap: 10px;
+    }
+
+    .item {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 14px 16px;
+      position: relative;
+    }
+
+    .item.overdue { border-left: 3px solid var(--danger); }
+
+    .check-btn {
+      width: 22px;
+      height: 22px;
+      flex-shrink: 0;
+      border-radius: 50%;
+      border: 2px solid var(--border-strong);
+      background: transparent;
+      color: #fff;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      padding: 0;
+      transition: all 0.16s ease;
+    }
+    .check-btn:hover { border-color: var(--accent); background: var(--accent-soft); }
+    .check-btn.checked { border-color: var(--success); background: var(--success); }
+
+    .body { flex: 1; min-width: 0; }
+
+    .title {
+      font-weight: 500;
+      font-size: 0.95rem;
+      overflow-wrap: anywhere;
+    }
     .done .title { color: var(--muted); text-decoration: line-through; }
-    .meta { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 4px; font-size: 0.85rem; color: var(--muted); }
-    .late { color: var(--danger); font-weight: 500; }
-    .row-actions { display: flex; gap: 6px; flex-shrink: 0; }
-    .empty { padding: 48px 20px; text-align: center; color: var(--muted); }
-    .alert { margin-bottom: 14px; }
-    @media (max-width: 560px) {
-      .item { flex-direction: column; align-items: stretch; }
-      .row-actions { justify-content: flex-end; }
-      .search { max-width: none; width: 100%; }
+
+    .meta {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+      margin-top: 6px;
+      font-size: 0.82rem;
+      color: var(--muted);
     }
-    .backdrop {
-      position: fixed; inset: 0; background: rgba(17, 24, 39, 0.45);
-      display: grid; place-items: center; padding: 20px; z-index: 10;
+
+    .due-chip { display: inline-flex; align-items: center; gap: 4px; }
+    .late { color: var(--danger); font-weight: 600; }
+
+    .voice-btn {
+      cursor: pointer;
+      transition: border-color 0.15s, color 0.15s;
     }
-    .modal { width: 100%; max-width: 440px; padding: 24px; display: grid; gap: 14px; }
-    .modal .actions { gap: 8px; }
-    .alert-warn { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .voice-btn:hover { border-color: var(--accent); color: var(--accent); }
+
+    .row-actions {
+      display: flex;
+      gap: 4px;
+      flex-shrink: 0;
+      align-items: center;
+    }
+
+    .snooze-wrap { position: relative; }
+
+    .snooze-menu {
+      position: absolute;
+      right: 0;
+      top: 38px;
+      width: 165px;
+      padding: 6px;
+      z-index: 25;
+      box-shadow: var(--shadow-lg);
+      display: grid;
+      gap: 2px;
+      animation: modalIn 0.14s ease-out;
+    }
+
+    .snooze-title {
+      padding: 4px 8px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+
+    .snooze-menu button {
+      border: 0;
+      background: transparent;
+      color: var(--text);
+      font: inherit;
+      font-size: 0.82rem;
+      text-align: left;
+      padding: 6px 8px;
+      border-radius: 7px;
+      cursor: pointer;
+    }
+    .snooze-menu button:hover {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .conflict-box { justify-content: space-between; flex-wrap: wrap; }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+
+    @media (max-width: 640px) {
+      .add-grid { grid-template-columns: 1fr; }
+      .item { align-items: flex-start; }
+      .controls-right { width: 100%; }
+    }
   `
 })
 export class TasksComponent implements OnInit {
   private api = inject(TasksService);
+  private route = inject(ActivatedRoute);
+  private destroyRef = inject(DestroyRef);
+  ui = inject(UiService);
 
   filters = FILTERS;
   tasks = signal<TaskDto[]>([]);
   filter = signal<(typeof FILTERS)[number]>('All');
   search = signal('');
+  sortMode = signal<'smart' | 'due' | 'newest'>('smart');
+  grouped = signal(true);
+
   loading = signal(true);
   saving = signal(false);
   error = signal('');
   showForm = signal(false);
+  snoozeMenuId = signal<number | null>(null);
 
   newTitle = '';
   newDue = '';
@@ -181,7 +596,120 @@ export class TasksComponent implements OnInit {
   private editDueOriginal = '';
   private timer: ReturnType<typeof setTimeout> | undefined;
 
-  ngOnInit() { this.load(); }
+  doneCount = computed(() => this.tasks().filter(t => t.status === 'Done').length);
+  completionPct = computed(() => {
+    const total = this.tasks().length;
+    return total ? Math.round((this.doneCount() / total) * 100) : 0;
+  });
+
+  sortedTasks = computed(() => {
+    const list = [...this.tasks()];
+    const mode = this.sortMode();
+    if (mode === 'newest') {
+      return list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    }
+    if (mode === 'due') {
+      return list.sort((a, b) => {
+        if (!a.dueAt && !b.dueAt) return 0;
+        if (!a.dueAt) return 1;
+        if (!b.dueAt) return -1;
+        return new Date(a.dueAt).getTime() - new Date(b.dueAt).getTime();
+      });
+    }
+    return list.sort((a, b) => {
+      const aDone = a.status === 'Done' ? 1 : 0;
+      const bDone = b.status === 'Done' ? 1 : 0;
+      if (aDone !== bDone) return aDone - bDone;
+      if (a.dueAt && b.dueAt) return new Date(a.dueAt).getTime() - new Date(b.dueAt).getTime();
+      if (a.dueAt) return -1;
+      if (b.dueAt) return 1;
+      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+    });
+  });
+
+  displayGroups = computed<TaskGroup[]>(() => {
+    const items = this.sortedTasks();
+    if (!this.grouped() || this.filter() === 'Done') {
+      return [{ label: '', items }];
+    }
+
+    const now = new Date();
+    const nowMs = now.getTime();
+    const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
+
+    const buckets: Record<string, TaskDto[]> = {
+      Overdue: [],
+      Today: [],
+      Upcoming: [],
+      'No due date': [],
+      Completed: []
+    };
+
+    for (const t of items) {
+      if (t.status === 'Done') {
+        buckets['Completed'].push(t);
+      } else if (!t.dueAt) {
+        buckets['No due date'].push(t);
+      } else {
+        const dueMs = new Date(t.dueAt).getTime();
+        if (dueMs < nowMs) buckets['Overdue'].push(t);
+        else if (dueMs < endOfToday) buckets['Today'].push(t);
+        else buckets['Upcoming'].push(t);
+      }
+    }
+
+    return Object.entries(buckets)
+      .filter(([, arr]) => arr.length > 0)
+      .map(([label, arr]) => ({ label, items: arr }));
+  });
+
+  ngOnInit() {
+    this.route.queryParamMap
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(params => {
+        const q = params.get('q') ?? '';
+        const status = params.get('status');
+        const openNew = params.get('new') === '1';
+
+        if (status && (FILTERS as readonly string[]).includes(status)) {
+          this.filter.set(status as (typeof FILTERS)[number]);
+        }
+        this.search.set(q);
+        if (openNew) this.showForm.set(true);
+        this.load();
+      });
+  }
+
+  @HostListener('document:click')
+  onDocClick() {
+    if (this.snoozeMenuId() !== null) this.snoozeMenuId.set(null);
+  }
+
+  @HostListener('document:keydown', ['$event'])
+  onKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape') {
+      if (this.editing()) this.closeEdit();
+      if (this.snoozeMenuId() !== null) this.snoozeMenuId.set(null);
+      return;
+    }
+
+    if (
+      e.key.toLowerCase() === 'n' &&
+      !e.metaKey && !e.ctrlKey && !e.altKey &&
+      !this.editing() && !this.ui.commandOpen() &&
+      !this.isTypingTarget(e.target)
+    ) {
+      e.preventDefault();
+      this.showForm.update(v => !v);
+    }
+  }
+
+  private isTypingTarget(target: EventTarget | null): boolean {
+    const el = target as HTMLElement | null;
+    if (!el) return false;
+    const tag = el.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+  }
 
   load() {
     this.loading.set(true);
@@ -197,7 +725,60 @@ export class TasksComponent implements OnInit {
   onSearch(v: string) {
     this.search.set(v);
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.load(), 300);   // wait for typing to pause
+    this.timer = setTimeout(() => this.load(), 300);
+  }
+
+  toggleSnooze(id: number) {
+    this.snoozeMenuId.update(curr => curr === id ? null : id);
+  }
+
+  snoozeTask(t: TaskDto, preset: '1h' | 'tonight' | 'tomorrow' | 'nextweek') {
+    this.snoozeMenuId.set(null);
+    const d = new Date();
+    if (preset === '1h') {
+      d.setHours(d.getHours() + 1);
+    } else if (preset === 'tonight') {
+      if (d.getHours() >= 18) d.setHours(d.getHours() + 2, 0, 0, 0);
+      else d.setHours(18, 0, 0, 0);
+    } else if (preset === 'tomorrow') {
+      d.setDate(d.getDate() + 1);
+      d.setHours(9, 0, 0, 0);
+    } else {
+      d.setDate(d.getDate() + 7);
+      d.setHours(9, 0, 0, 0);
+    }
+
+    this.api.update(t, { status: 'Snoozed', dueAt: d.toISOString() }).subscribe({
+      next: updated => {
+        this.tasks.update(list => list.map(x => x.id === updated.id ? updated : x));
+        if (this.filter() !== 'All' && this.filter() !== 'Snoozed') this.load();
+        this.ui.toast(`Snoozed until ${d.toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' })}`);
+      },
+      error: e => {
+        this.error.set(this.message(e));
+        if (e.status === 409) this.load();
+      }
+    });
+  }
+
+  setQuickDue(target: 'new' | 'edit', preset: 'tonight' | 'tomorrow' | 'nextweek' | 'clear') {
+    let value = '';
+    if (preset !== 'clear') {
+      const d = new Date();
+      if (preset === 'tonight') {
+        if (d.getHours() >= 18) d.setHours(d.getHours() + 2, 0, 0, 0);
+        else d.setHours(18, 0, 0, 0);
+      } else if (preset === 'tomorrow') {
+        d.setDate(d.getDate() + 1);
+        d.setHours(9, 0, 0, 0);
+      } else if (preset === 'nextweek') {
+        d.setDate(d.getDate() + 7);
+        d.setHours(9, 0, 0, 0);
+      }
+      value = this.toLocalInput(d.toISOString());
+    }
+    if (target === 'new') this.newDue = value;
+    else this.editDue = value;
   }
 
   add() {
@@ -205,7 +786,6 @@ export class TasksComponent implements OnInit {
     if (!title) return;
     this.error.set('');
     this.saving.set(true);
-    // datetime-local has no zone, so turn it into an exact UTC instant
     const due = this.newDue ? new Date(this.newDue).toISOString() : null;
 
     this.api.create(title, due).subscribe({
@@ -214,6 +794,7 @@ export class TasksComponent implements OnInit {
         this.newTitle = '';
         this.newDue = '';
         this.showForm.set(false);
+        this.ui.toast('Task created');
         this.load();
       },
       error: e => { this.saving.set(false); this.error.set(this.message(e)); }
@@ -226,19 +807,30 @@ export class TasksComponent implements OnInit {
       next: updated => {
         this.tasks.update(list => list.map(x => x.id === updated.id ? updated : x));
         if (this.filter() !== 'All' && this.filter() !== updated.status) this.load();
+        this.ui.toast(status === 'Done' ? 'Task completed' : 'Task reopened');
       },
       error: e => {
         this.error.set(this.message(e));
-        if (e.status === 409) this.load();   // stale version: show the fresh data
+        if (e.status === 409) this.load();
       }
     });
   }
 
-  remove(t: TaskDto) {
-    if (!confirm(`Delete "${t.title}"?`)) return;
+  async remove(t: TaskDto) {
+    const ok = await this.ui.confirm({
+      title: 'Delete task',
+      message: `Are you sure you want to delete "${t.title}"?`,
+      confirmText: 'Delete',
+      danger: true
+    });
+    if (!ok) return;
+
     this.error.set('');
     this.api.remove(t.id).subscribe({
-      next: () => this.tasks.update(list => list.filter(x => x.id !== t.id)),
+      next: () => {
+        this.tasks.update(list => list.filter(x => x.id !== t.id));
+        this.ui.toast('Task deleted', 'info');
+      },
       error: e => this.error.set(this.message(e))
     });
   }
@@ -280,7 +872,6 @@ export class TasksComponent implements OnInit {
     this.conflict.set(false);
     this.saving.set(true);
 
-    // only send a new due date if the user changed it, so an overdue task can still be renamed
     const dueChanged = this.editDue !== this.editDueOriginal;
     const dueAt = dueChanged
       ? (this.editDue ? new Date(this.editDue).toISOString() : null)
@@ -292,6 +883,7 @@ export class TasksComponent implements OnInit {
         this.editing.set(null);
         this.tasks.update(list => list.map(x => x.id === updated.id ? updated : x));
         if (this.filter() !== 'All' && this.filter() !== updated.status) this.load();
+        this.ui.toast('Task updated');
       },
       error: e => {
         this.saving.set(false);
@@ -301,7 +893,6 @@ export class TasksComponent implements OnInit {
     });
   }
 
-  // fetch the newest version and refill the form, so the next save uses the fresh rowVersion
   reloadEdit() {
     const t = this.editing();
     if (!t) return;
@@ -311,6 +902,7 @@ export class TasksComponent implements OnInit {
         this.fillEdit(fresh);
         this.conflict.set(false);
         this.tasks.update(list => list.map(x => x.id === fresh.id ? fresh : x));
+        this.ui.toast('Loaded latest version', 'info');
       },
       error: e => {
         if (e.status === 404) { this.editing.set(null); this.load(); }
